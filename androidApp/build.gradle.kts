@@ -15,7 +15,11 @@ val hasReleaseKeystore = keystorePath.isNotEmpty() && File(keystorePath).exists(
 
 android {
     namespace = "cz.mares.foldtest"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "cz.mares.foldtest"

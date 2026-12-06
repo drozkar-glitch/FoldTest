@@ -38,7 +38,9 @@ kotlin {
 
     sourceSets {
         androidMain.dependencies {
-            implementation("androidx.activity:activity-compose:1.9.3")
+            implementation("androidx.activity:activity-compose:1.13.0")
+            implementation("androidx.credentials:credentials:1.6.0")
+            implementation("androidx.credentials:credentials-play-services-auth:1.6.0")
         }
         commonMain.dependencies {
             implementation(compose.runtime)
@@ -51,12 +53,12 @@ kotlin {
 
 android {
     namespace = "cz.mares.foldtest"
-    compileSdk = 37
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "cz.mares.foldtest"
         minSdk = 24
-        targetSdk = 37
+        targetSdk = 36
         versionCode = ciBuildNumber
         versionName = "$ciAppVersion.$ciBuildNumber"
     }

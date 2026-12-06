@@ -53,12 +53,12 @@ kotlin {
 
 android {
     namespace = "cz.mares.foldtest"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "cz.mares.foldtest"
         minSdk = 24
-        targetSdk = 36
+        targetSdk = 37
         versionCode = ciBuildNumber
         versionName = "$ciAppVersion.$ciBuildNumber"
     }

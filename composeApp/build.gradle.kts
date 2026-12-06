@@ -1,3 +1,4 @@
+import java.io.File
 import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
@@ -7,6 +8,14 @@ plugins {
     id("org.jetbrains.compose")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val ciBuildNumber = (System.getenv("PROJECT_BUILD_NUMBER") ?: System.getenv("GITHUB_RUN_NUMBER") ?: "1").toIntOrNull() ?: 1
+val ciAppVersion = (System.getenv("APP_VERSION") ?: "1.0").trim().ifEmpty { "1.0" }
+val keystorePath = (System.getenv("CM_KEYSTORE_PATH") ?: System.getenv("ANDROID_KEYSTORE_PATH") ?: "").trim()
+val keystorePassword = (System.getenv("CM_KEYSTORE_PASSWORD") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "").trim()
+val keyAliasName = (System.getenv("CM_KEY_ALIAS") ?: System.getenv("ANDROID_KEY_ALIAS") ?: "").trim()
+val keyPasswordVal = (System.getenv("CM_KEY_PASSWORD") ?: System.getenv("ANDROID_KEY_PASSWORD") ?: keystorePassword).trim()
+val hasReleaseKeystore = keystorePath.isNotEmpty() && File(keystorePath).exists() && keystorePassword.isNotEmpty() && keyAliasName.isNotEmpty()
 
 kotlin {
     androidTarget {
@@ -48,17 +57,33 @@ android {
         applicationId = "cz.mares.foldtest"
         minSdk = 24
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = ciBuildNumber
+        versionName = "$ciAppVersion.$ciBuildNumber"
+    }
+    signingConfigs {
+        create("release") {
+            if (hasReleaseKeystore) {
+                storeFile = File(keystorePath)
+                storePassword = keystorePassword
+                keyAlias = keyAliasName
+                keyPassword = keyPasswordVal
+            }
+        }
     }
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+        jniLibs {
+            useLegacyPackaging = false
+        }
     }
     buildTypes {
         getByName("release") {
             isMinifyEnabled = false
+            if (hasReleaseKeystore) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
     compileOptions {

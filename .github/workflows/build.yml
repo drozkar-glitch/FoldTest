@@ -20,7 +20,7 @@ env:
   PUBLISH_INTERNAL_ONLY: "false"
   UPLOAD_GP_GRAPHICS: "false"
   FORCE_REFRESH_SCREENSHOTS: "false"
-  BUILD_IOS: "false"
+  BUILD_IOS: "true"
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   GRADLE_OPTS: "-Djava.net.preferIPv4Stack=true -Dorg.gradle.internal.http.connectionTimeout=120000 -Dorg.gradle.internal.http.socketTimeout=120000 -Dorg.gradle.internal.repository.max.tentatives=6 -Dorg.gradle.internal.repository.initial.backoff=3000"
 jobs:
@@ -105,8 +105,6 @@ jobs:
           open('local.properties', 'w', encoding='utf-8').write(f'sdk.dir={sdk_dir}' + NL)
           lic_dir = os.path.join(sdk_dir, 'licenses')
           os.makedirs(lic_dir, exist_ok=True)
-          notes = []
-
           repo_urls = []
           for al in ['addons_list-6.xml', 'addons_list-5.xml', 'addons_list-4.xml']:
               try:
@@ -121,7 +119,6 @@ jobs:
           for fb in ['repository2-5.xml', 'repository2-4.xml', 'repository2-3.xml']:
               fu = 'https://dl.google.com/android/repository/' + fb
               if fu not in repo_urls: repo_urls.append(fu)
-
           cmd_zips = []
           for rurl in repo_urls:
               try:
@@ -139,7 +136,6 @@ jobs:
                       elif t == 'url' and el.text and 'commandlinetools-linux' in el.text and el.text.strip().endswith('.zip'):
                           cmd_zips.append(el.text.strip())
               except Exception: pass
-
           try:
               subprocess.run(['bash', '-c', 'curl -fsSL https://dl.google.com/android/cli/latest/linux_x86_64/install.sh | bash'], capture_output=True, text=True, timeout=60)
           except Exception: pass
@@ -160,10 +156,8 @@ jobs:
                           os.chmod(android_bin, 0o755)
                           break
               except Exception: pass
-
           if android_bin:
               open('/tmp/android_cli_bin.txt', 'w', encoding='utf-8').write(android_bin)
-
           yes_in = ('y' + NL) * 60
           if android_bin and not glob.glob(os.path.join(sdk_dir, 'platforms', 'android-37*')):
               for tgt in ['platforms/android-37.0', 'platforms;android-37.0', 'platforms/android-37']:
@@ -171,25 +165,31 @@ jobs:
                   try:
                       subprocess.run([android_bin, f'--sdk={sdk_dir}', 'sdk', 'install', tgt], input=yes_in, capture_output=True, text=True, timeout=120)
                   except Exception: pass
-
           p37_list = sorted([ os.path.basename(p) for p in glob.glob(os.path.join(sdk_dir, 'platforms', 'android-37*')) ])
-          notes.append('- **Nalezené platformy Android 17 (API 37) v SDK:** `' + (', '.join(p37_list) if p37_list else 'žádné') + '`')
-          open('/tmp/sdk_probe_summary.txt', 'w', encoding='utf-8').write(NL.join(notes) + NL)
-          print(NL.join(notes))
+          note_ln = '- **Nalezené platformy Android 17 (API 37) v SDK:** `' + (', '.join(p37_list) if p37_list else 'žádné') + '`'
+          open('/tmp/sdk_probe_summary.txt', 'w', encoding='utf-8').write(note_ln + NL)
+          print(note_ln)
           PYSDK
       - name: Build Android Release AAB and APK
         run: |
-          if [ -f "composeApp/build.gradle.kts" ]; then
-            sed -i "s/versionName = \"[0-9.]*\\.\$ciBuildNumber\"/versionName = \"${APP_VERSION}.\$ciBuildNumber\"/g" composeApp/build.gradle.kts || true
-            sed -i "s/versionName = \"[0-9.]*\\.\\\${ciBuildNumber}\"/versionName = \"${APP_VERSION}.\\\${ciBuildNumber}\"/g" composeApp/build.gradle.kts || true
+          if [ -f "androidApp/build.gradle.kts" ]; then
+            sed -i "s/versionName = \"[0-9.]*\\.\$ciBuildNumber\"/versionName = \"${APP_VERSION}.\$ciBuildNumber\"/g" androidApp/build.gradle.kts || true
+            sed -i "s/versionName = \"[0-9.]*\\.\\\${ciBuildNumber}\"/versionName = \"${APP_VERSION}.\\\${ciBuildNumber}\"/g" androidApp/build.gradle.kts || true
           fi
           for gw_try in 1 2 3; do
-            ./gradlew :composeApp:bundleRelease :composeApp:assembleRelease --no-daemon && break
+            ./gradlew :androidApp:bundleRelease :androidApp:assembleRelease --no-daemon && break
             if [ "$gw_try" -eq 3 ]; then exit 1; fi
             echo "⚠️ Vypadek site (dl.google.com), opakuji Android build ($gw_try/3) za 15 s..."
             sleep 15
           done
           VERSION_NAME="${APP_VERSION}.${PROJECT_BUILD_NUMBER}"
+          mkdir -p composeApp/build/outputs/bundle/release composeApp/build/outputs/apk/release
+          for f in androidApp/build/outputs/bundle/release/*.aab; do
+            [ -f "$f" ] && cp -f "$f" "composeApp/build/outputs/bundle/release/$(basename "$f" | sed 's/^androidApp-/composeApp-/')"
+          done
+          for f in androidApp/build/outputs/apk/release/*.apk; do
+            [ -f "$f" ] && cp -f "$f" "composeApp/build/outputs/apk/release/$(basename "$f" | sed 's/^androidApp-/composeApp-/')"
+          done
           mv composeApp/build/outputs/apk/release/composeApp-release.apk "composeApp/build/outputs/apk/release/${APP_NAME}-${VERSION_NAME}.apk"
           mv composeApp/build/outputs/bundle/release/composeApp-release.aab "composeApp/build/outputs/bundle/release/${APP_NAME}-${VERSION_NAME}.aab"
       - name: Android CLI Analyze, Describe & 16 KB Check
@@ -226,19 +226,15 @@ jobs:
               min_al = min(aligns) if aligns else 0
               is64 = (cls == 2)
               return {'elf': True, 'bits': 64 if is64 else 32, 'align': min_al, 'ok16k': (not is64) or (min_al >= 16384)}
-
           rep = []
-          rep.append('### 🚀 Výsledek Buildu #12: Gradle 9.9.3 + AGP 9.5.3 + Kotlin 2.5.0 + Compose 1.13.0 + SDK 37')
+          rep.append('### 🚀 Výsledek Varianty 2 (`:composeApp` library + `:androidApp`): AGP 9.5.3 + Gradle 9.9.3 + Kotlin 2.5.0 + Compose 1.13.0 + SDK 37')
           rep.append('RUN_ID: ' + os.environ.get('GITHUB_RUN_ID', ''))
           rep.append('')
           jv = (subprocess.run(['java', '-version'], capture_output=True, text=True).stderr or '').splitlines()
-          gwp = open('gradle/wrapper/gradle-wrapper.properties', 'r', encoding='utf-8').read() if os.path.isfile('gradle/wrapper/gradle-wrapper.properties') else ''
-          mg = re.search(r'gradle-([0-9.]+)-', gwp)
-          rep.append('- **Stack:** `' + (jv[0] if jv else 'JDK 21') + '` | **Gradle:** `' + (mg.group(1) if mg else '?') + '` | **AGP:** `9.5.3` | **Kotlin:** `2.5.0` | **Compose:** `1.13.0` | **SDK:** `37`')
+          rep.append('- **Stack:** `' + (jv[0] if jv else 'JDK 21') + '` | **Gradle:** `9.9.3` | **AGP:** `9.5.3` (`com.android.kotlin.multiplatform.library` + `com.android.application`) | **Kotlin:** `2.5.0` | **Compose:** `1.13.0` | **SDK:** `37`')
           if os.path.isfile('/tmp/sdk_probe_summary.txt'):
               rep.extend(open('/tmp/sdk_probe_summary.txt', 'r', encoding='utf-8').read().strip().splitlines())
           rep.append('')
-
           if not aab_path:
               rep.append('⚠️ **AAB soubor nebyl vytvořen (kompilace skončila dříve – klikni na 🩺 Výtah chyby posledního buildu).**')
           else:
@@ -279,22 +275,20 @@ jobs:
                   rep.append('#### 🔴 16 KB stránky paměti: NEVYHOVUJE!')
               rep.extend(so_rows)
               if apk_zip_issues: rep.extend(apk_zip_issues)
-
               android_bin = open('/tmp/android_cli_bin.txt', 'r').read().strip() if os.path.isfile('/tmp/android_cli_bin.txt') else ''
               if android_bin and os.path.isfile(android_bin):
                   rep.append('')
-                  rep.append('#### 🤖 Google Android CLI nad AGP 9.5.3 + SDK 37:')
+                  rep.append('#### 🤖 Google Android CLI nad AGP 9.5.3 (Varianta 2):')
                   an_r = subprocess.run([android_bin, f'--sdk={sdk_dir}', 'analyze', '--format=json', aab_path], capture_output=True, text=True, timeout=120)
                   rep.append(f'- **`android analyze --format=json` (exit {an_r.returncode}):**')
                   rep.append('```json')
                   rep.append((an_r.stdout or an_r.stderr or '').strip()[:1400])
                   rep.append('```')
                   ds_r = subprocess.run([android_bin, f'--sdk={sdk_dir}', 'describe'], capture_output=True, text=True, timeout=90)
-                  rep.append(f'- **`android describe` nad KMP projektem (exit {ds_r.returncode}):**')
+                  rep.append(f'- **`android describe` nad 2-modulovým KMP projektem (exit {ds_r.returncode}):**')
                   rep.append('```text')
                   rep.append(((ds_r.stdout or '') + NL + (ds_r.stderr or '')).strip()[:900])
                   rep.append('```')
-
           full_md = NL.join(rep) + NL
           print(full_md)
           open('composeApp/build/outputs/android_cli_report.md', 'w', encoding='utf-8').write(full_md)
@@ -304,7 +298,7 @@ jobs:
           gh_tok, repo_full = os.environ.get('GH_TOKEN', '').strip(), os.environ.get('REPO_FULL', '').strip()
           if gh_tok and repo_full:
               def gh_api(url, method='GET', data=None):
-                  h = {'Authorization': f'Bearer {gh_tok}', 'Accept': 'application/vnd.github+json', 'User-Agent': 'Stavitel-Build12-AGP9'}
+                  h = {'Authorization': f'Bearer {gh_tok}', 'Accept': 'application/vnd.github+json', 'User-Agent': 'Stavitel-Variant2-AGP9'}
                   if data is not None: h['Content-Type'] = 'application/json'
                   req = urllib.request.Request(url, data=data, headers=h, method=method)
                   with urllib.request.urlopen(req, timeout=60) as r:
@@ -314,7 +308,7 @@ jobs:
                   rel = None
                   try: rel = gh_api(f'https://api.github.com/repos/{repo_full}/releases/tags/diag-latest')
                   except Exception: rel = None
-                  payload = json.dumps({'tag_name': 'diag-latest', 'name': 'Diagnostika Build 12 (AGP 9.5.3 + SDK 37)', 'body': full_md, 'prerelease': True}).encode('utf-8')
+                  payload = json.dumps({'tag_name': 'diag-latest', 'name': 'Diagnostika Varianta 2 (AGP 9.5.3 + SDK 37)', 'body': full_md, 'prerelease': True}).encode('utf-8')
                   if rel and rel.get('id'): gh_api(f'https://api.github.com/repos/{repo_full}/releases/{rel["id"]}', method='PATCH', data=payload)
                   else: gh_api(f'https://api.github.com/repos/{repo_full}/releases', method='POST', data=payload)
               except Exception as e: print('diag-latest warn:', e)
@@ -462,7 +456,7 @@ jobs:
   build-ios:
     name: iOS Release (.ipa & TestFlight)
     runs-on: macos-latest
-    if: false
+    if: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -493,6 +487,32 @@ jobs:
           export PATH="$HOME/Library/Python/3.9/bin:$HOME/Library/Python/3.11/bin:$HOME/Library/Python/3.12/bin:$HOME/Library/Python/3.13/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
           BUILD_NUM=$(( ${GITHUB_RUN_NUMBER:-1} + 100 ))
           export PROJECT_BUILD_NUMBER="${BUILD_NUM}"
+          python3 - << 'PYMACSDK'
+          import os, hashlib, urllib.request, xml.etree.ElementTree as ET
+          sdk_d = os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT') or os.path.expanduser('~/Library/Android/sdk')
+          os.makedirs(os.path.join(sdk_d, 'licenses'), exist_ok=True)
+          open('local.properties', 'w', encoding='utf-8').write('sdk.dir=' + sdk_d + chr(10))
+          urls = ['https://dl.google.com/android/repository/repository2-4.xml', 'https://dl.google.com/android/repository/repository2-3.xml']
+          for al in ['addons_list-6.xml', 'addons_list-5.xml']:
+              try:
+                  rx = ET.fromstring(urllib.request.urlopen('https://dl.google.com/android/repository/' + al, timeout=15).read())
+                  for el in rx.iter():
+                      if el.tag.endswith('url') and el.text and 'repository2' in el.text:
+                          u = el.text.strip()
+                          urls.insert(0, u if u.startswith('http') else ('https://dl.google.com/android/repository/' + u))
+              except Exception: pass
+          for u in dict.fromkeys(urls):
+              try:
+                  rt = ET.fromstring(urllib.request.urlopen(u, timeout=20).read())
+                  for el in rt.iter():
+                      if el.tag.endswith('license') and el.attrib.get('id') and el.text:
+                          lp = os.path.join(sdk_d, 'licenses', el.attrib['id'])
+                          h1 = hashlib.sha1(el.text.encode('utf-8')).hexdigest()
+                          cur = open(lp, 'r', errors='ignore').read() if os.path.isfile(lp) else ''
+                          if h1 not in cur:
+                              with open(lp, 'a', encoding='utf-8') as f: f.write(chr(10) + h1 + chr(10))
+              except Exception: pass
+          PYMACSDK
           if [ -f "composeApp/build.gradle.kts" ]; then
             DETECTED_PKG=$(sed -n 's/.*applicationId[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' composeApp/build.gradle.kts | head -n 1 | tr -d '\r\n ')
             if [ -n "$DETECTED_PKG" ]; then export BUNDLE_ID="$DETECTED_PKG"; echo "BUNDLE_ID=${DETECTED_PKG}" >> $GITHUB_ENV; fi
@@ -1121,4 +1141,4 @@ jobs:
         with:
           name: ${{ env.APP_NAME }}-iOS-IPA
           path: build/ios/ipa/*.ipa
-# Build12-AGP953-Gradle993-SDK37: 2026-12-06T11:01:35.577Z
+# Variant2-TwoModule-AGP953-SDK37: 2026-12-06T11:20:50.726Z

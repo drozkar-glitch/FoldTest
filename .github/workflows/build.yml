@@ -6,6 +6,9 @@ on:
       - "**.md"
       - "**.html"
   workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
 env:
   APP_NAME: "FoldTest"
   BUNDLE_ID: "cz.mares.foldtest"
@@ -106,6 +109,188 @@ jobs:
           VERSION_NAME="${APP_VERSION}.${PROJECT_BUILD_NUMBER}"
           mv composeApp/build/outputs/apk/release/composeApp-release.apk "composeApp/build/outputs/apk/release/${APP_NAME}-${VERSION_NAME}.apk"
           mv composeApp/build/outputs/bundle/release/composeApp-release.aab "composeApp/build/outputs/bundle/release/${APP_NAME}-${VERSION_NAME}.aab"
+      - name: Android CLI Analyze & 16 KB Page Size Check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_FULL: ${{ github.repository }}
+        run: |
+          python3 - << 'PYEOF'
+          import os, sys, glob, json, zipfile, subprocess, urllib.request, urllib.parse
+          NL = chr(10)
+          os.makedirs('composeApp/build/outputs', exist_ok=True)
+          aab_list = sorted(glob.glob('composeApp/build/outputs/bundle/release/*.aab
+            composeApp/build/outputs/android_cli_report.md
+            composeApp/build/outputs/android_cli_analyze.json'))
+          apk_list = sorted(glob.glob('composeApp/build/outputs/apk/release/*.apk'))
+          aab_path = aab_list[0] if aab_list else ''
+          apk_path = apk_list[0] if apk_list else ''
+
+          def fmt_mb(sz):
+              return f'{sz / 1048576.0:.2f} MB ({sz:,} B)'
+
+          def parse_elf(raw):
+              if len(raw) < 64 or raw[:4] != bytes([127, 69, 76, 70]):
+                  return {'elf': False}
+              cls = raw[4]
+              end = 'little' if raw[5] == 1 else 'big'
+              mach = int.from_bytes(raw[18:20], end)
+              aligns = []
+              if cls == 2:
+                  phoff = int.from_bytes(raw[32:40], end)
+                  phent = int.from_bytes(raw[54:56], end)
+                  phnum = int.from_bytes(raw[56:58], end)
+                  for i in range(phnum):
+                      o = phoff + i * phent
+                      if o + 56 <= len(raw) and int.from_bytes(raw[o:o+4], end) == 1:
+                          aligns.append(int.from_bytes(raw[o+48:o+56], end))
+              elif cls == 1:
+                  phoff = int.from_bytes(raw[28:32], end)
+                  phent = int.from_bytes(raw[42:44], end)
+                  phnum = int.from_bytes(raw[44:46], end)
+                  for i in range(phnum):
+                      o = phoff + i * phent
+                      if o + 32 <= len(raw) and int.from_bytes(raw[o:o+4], end) == 1:
+                          aligns.append(int.from_bytes(raw[o+28:o+32], end))
+              min_al = min(aligns) if aligns else 0
+              is64 = (cls == 2)
+              return {'elf': True, 'bits': 64 if is64 else 32, 'mach': mach, 'align': min_al, 'ok16k': (not is64) or (min_al >= 16384)}
+
+          rep = []
+          rep.append('### 🔬 Test Fáze 3A: Android CLI & 16 KB Page Size (' + os.environ.get('APP_NAME', 'FoldTest') + ')')
+          rep.append('RUN_ID: ' + os.environ.get('GITHUB_RUN_ID', ''))
+          rep.append('')
+
+          # A) Rentgen AAB + 16 KB ELF kontrola
+          so_rows = []
+          all_16k_ok = True
+          if aab_path and os.path.isfile(aab_path):
+              rep.append('- **AAB balíček:** `' + os.path.basename(aab_path) + '` — ' + fmt_mb(os.path.getsize(aab_path)))
+              with zipfile.ZipFile(aab_path, 'r') as za:
+                  names = za.namelist()
+                  dex_files = [n for n in names if n.startswith('base/dex/') and n.endswith('.dex')]
+                  dex_bytes = sum(za.getinfo(n).file_size for n in dex_files)
+                  has_r8_map = any('proguard.map' in n for n in names)
+                  rep.append(f'- **DEX soubory v AAB:** {len(dex_files)}x (celkem {fmt_mb(dex_bytes)}) | **R8 mapa:** ' + ('ANO' if has_r8_map else 'NE'))
+                  for n in sorted(names):
+                      if n.startswith('base/lib/') and n.endswith('.so'):
+                          parts = n.split('/')
+                          abi = parts[2] if len(parts) > 3 else '?'
+                          lib_name = parts[-1]
+                          ed = parse_elf(za.read(n))
+                          if ed.get('elf'):
+                              al = ed['align']
+                              kb = f'{al // 1024} KB ({al} B)' if al >= 1024 else f'{al} B'
+                              st = '✅ 16 KB OK' if ed['ok16k'] else '❌ JEN 4 KB (NEVYHOVUJE!)'
+                              if not ed['ok16k']: all_16k_ok = False
+                              so_rows.append(f'  - `{abi}/{lib_name}` ({ed["bits"]}-bit): ELF PT_LOAD align = **{kb}** — {st}')
+
+          # B) Kontrola zarovnání nekomprimovaných .so v APK
+          apk_zip_issues = []
+          if apk_path and os.path.isfile(apk_path):
+              rep.append('- **APK balíček:** `' + os.path.basename(apk_path) + '` — ' + fmt_mb(os.path.getsize(apk_path)))
+              with open(apk_path, 'rb') as f_apk, zipfile.ZipFile(apk_path, 'r') as zp:
+                  for zi in zp.infolist():
+                      if zi.filename.startswith('lib/') and zi.filename.endswith('.so') and zi.compress_type == 0:
+                          is64_abi = ('arm64-v8a' in zi.filename or 'x86_64' in zi.filename)
+                          f_apk.seek(zi.header_offset + 26)
+                          lens = f_apk.read(4)
+                          fn_l = int.from_bytes(lens[0:2], 'little')
+                          ex_l = int.from_bytes(lens[2:4], 'little')
+                          data_off = zi.header_offset + 30 + fn_l + ex_l
+                          if is64_abi and (data_off % 16384 != 0):
+                              all_16k_ok = False
+                              apk_zip_issues.append(f'  - `{zi.filename}`: ZIP offset {data_off} není dělitelný 16384 (zbytek {data_off % 16384})')
+
+          rep.append('')
+          if not so_rows:
+              rep.append('#### 🟢 Kontrola 16 KB stránek paměti: VYHOVUJE (čistý kód bez nativních .so knihoven)')
+          elif all_16k_ok:
+              rep.append(f'#### 🟢 Kontrola 16 KB stránek paměti: VYHOVUJE (všech {len(so_rows)} nativních knihoven je připraveno na 16 KB)')
+          else:
+              rep.append('#### 🔴 Kontrola 16 KB stránek paměti: NEVYHOVUJE (některé 64-bit .so knihovny mají jen 4 KB zarovnání!)')
+          rep.extend(so_rows)
+          if apk_zip_issues:
+              rep.append('- **APK ZIP zarovnání problém:**')
+              rep.extend(apk_zip_issues)
+          elif so_rows:
+              rep.append('- **APK ZIP offset zarovnání:** ✅ Všechny nekomprimované 64-bit `.so` v APK sedí na 16 KB hranici.')
+
+          # C) Instalace a test Google Android CLI
+          rep.append('')
+          rep.append('#### 🤖 Google Android CLI (Linux x86_64 test)')
+          inst = subprocess.run(['bash', '-c', 'curl -fsSL https://dl.google.com/android/cli/latest/linux_x86_64/install.sh | bash'], capture_output=True, text=True, timeout=90)
+          home = os.path.expanduser('~')
+          cands = [os.path.join(home, '.local/bin/android'), os.path.join(home, '.android/bin/android'), os.path.join(home, 'bin/android'), '/usr/local/bin/android']
+          android_bin = next((c for c in cands if os.path.isfile(c) and os.access(c, os.X_OK)), '')
+          if not android_bin:
+              for root_d, dirs, files in os.walk(home):
+                  dirs[:] = [d for d in dirs if d not in ('.gradle', '.m2', '.cache', '.npm', 'work')]
+                  if 'android' in files:
+                       cand = os.path.join(root_d, 'android')
+                       if os.access(cand, os.X_OK) and 'Sdk/tools' not in cand:
+                           android_bin = cand; break
+
+          cli_json_out = '{}'
+          if not android_bin:
+              rep.append('- **Stav instalace Android CLI:** ⚠️ Binárka nebyla nalezena (exit ' + str(inst.returncode) + '): `' + (inst.stderr or inst.stdout or '')[:240].replace(NL, ' ') + '`')
+          else:
+              ver_r = subprocess.run([android_bin, '--version'], capture_output=True, text=True, timeout=20)
+              ver_s = (ver_r.stdout or ver_r.stderr or '').strip().splitlines()
+              rep.append('- **Binárka:** `' + android_bin + '` | **Verze:** `' + (ver_s[0] if ver_s else 'neznámá') + '`')
+              hlp_r = subprocess.run([android_bin, '--help'], capture_output=True, text=True, timeout=20)
+              hlp_lines = [ln.strip() for ln in (hlp_r.stdout or hlp_r.stderr or '').splitlines() if ln.strip()]
+              rep.append('- **Nápověda příkazů (`android --help`):**')
+              rep.append('```text')
+              rep.extend(hlp_lines[:28])
+              rep.append('```')
+              if aab_path:
+                  an_r = subprocess.run([android_bin, 'analyze', '--format=json', aab_path], capture_output=True, text=True, timeout=120)
+                  if an_r.returncode != 0:
+                      an_r = subprocess.run([android_bin, 'analyze', aab_path], capture_output=True, text=True, timeout=120)
+                  an_txt = (an_r.stdout or an_r.stderr or '').strip()
+                  cli_json_out = an_txt if an_txt else '{}'
+                  rep.append(f'- **Výstup `android analyze` nad AAB (exit {an_r.returncode}):**')
+                  rep.append('```json')
+                  rep.append(an_txt[:1800] if an_txt else '(prázdný výstup)')
+                  rep.append('```')
+              pr_r = subprocess.run([android_bin, 'preview', '--help'], capture_output=True, text=True, timeout=20)
+              pr_txt = (pr_r.stdout or pr_r.stderr or '').strip()
+              rep.append(f'- **Test `android preview --help` (exit {pr_r.returncode}):**')
+              rep.append('```text')
+              rep.extend(pr_txt.splitlines()[:20] if pr_txt else ['(příkaz preview nevrátil výstup)'])
+              rep.append('```')
+
+          full_md = NL.join(rep) + NL
+          print(full_md)
+          open('composeApp/build/outputs/android_cli_report.md', 'w', encoding='utf-8').write(full_md)
+          open('composeApp/build/outputs/android_cli_analyze.json', 'w', encoding='utf-8').write(cli_json_out)
+          sum_p = os.environ.get('GITHUB_STEP_SUMMARY', '')
+          if sum_p:
+              with open(sum_p, 'a', encoding='utf-8') as sf: sf.write(full_md)
+
+          # Uložení reportu do Release tagu diag-latest pro okamžité načtení v prohlížeči bez CORS
+          gh_tok = os.environ.get('GH_TOKEN', '').strip()
+          repo_full = os.environ.get('REPO_FULL', '').strip()
+          if gh_tok and repo_full:
+              def gh_api(url, method='GET', data=None):
+                  h = {'Authorization': f'Bearer {gh_tok}', 'Accept': 'application/vnd.github+json', 'User-Agent': 'Stavitel-Phase3A-Diag'}
+                  if data is not None: h['Content-Type'] = 'application/json'
+                  req = urllib.request.Request(url, data=data, headers=h, method=method)
+                  with urllib.request.urlopen(req, timeout=60) as r:
+                      raw = r.read()
+                      return json.loads(raw.decode('utf-8')) if raw else {}
+              try:
+                  rel = None
+                  try: rel = gh_api(f'https://api.github.com/repos/{repo_full}/releases/tags/diag-latest')
+                  except Exception: rel = None
+                  payload = json.dumps({'tag_name': 'diag-latest', 'name': 'Diagnostika Android CLI & 16 KB', 'body': full_md, 'prerelease': True}).encode('utf-8')
+                  if rel and rel.get('id'):
+                      gh_api(f'https://api.github.com/repos/{repo_full}/releases/{rel["id"]}', method='PATCH', data=payload)
+                  else:
+                      gh_api(f'https://api.github.com/repos/{repo_full}/releases', method='POST', data=payload)
+              except Exception as e:
+                  print('Upozorneni diag-latest release:', e)
+          PYEOF
       - name: Upload Android Artifacts (.apk & .aab)
         uses: actions/upload-artifact@v4
         with:
@@ -907,3 +1092,4 @@ jobs:
         with:
           name: ${{ env.APP_NAME }}-iOS-IPA
           path: build/ios/ipa/*.ipa
+# Phase3A-Test: 2026-12-06T01:34:34.274Z

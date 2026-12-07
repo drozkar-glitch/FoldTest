@@ -32,8 +32,7 @@ kotlin {
     sourceSets {
         androidMain.dependencies {
             api("androidx.activity:activity-compose:1.13.0")
-            implementation("androidx.credentials:credentials:1.6.0")
-            implementation("androidx.credentials:credentials-play-services-auth:1.6.0")
+            api("androidx.compose.ui:ui-tooling-preview:1.13.0")
         }
         commonMain.dependencies {
             api(compose.runtime)
